@@ -1,0 +1,87 @@
+name: Build PiliNara APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布 tag（留空则只上传 Artifacts）"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  build-apk:
+    name: Build Release APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+
+    steps:
+      - name: 代码迁出
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: 构建 Java 环境
+        uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            android/*.gradle*
+            android/**/gradle-wrapper.properties
+
+      - name: 安装 Flutter（版本取自 pubspec.yaml）
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: pubspec.yaml
+          cache: true
+
+      - name: 生成版本信息（pili_release.json）
+        shell: pwsh
+        run: lib/scripts/build.ps1 android
+
+      - name: Flutter 构建 Release APK
+        run: flutter build apk --release --split-per-abi --dart-define-from-file=pili_release.json --pub
+
+      - name: 重命名 APK
+        run: |
+          for file in build/app/outputs/flutter-apk/app-*-release.apk; do
+            abi=$(echo "$file" | sed -E 's|.*app-(.*)-release\.apk|\1|')
+            mv "$file" "PiliNara_android_${{ env.version }}_${abi}.apk"
+          done
+        shell: bash
+
+      - name: 上传 arm64-v8a
+        uses: actions/upload-artifact@v7
+        with:
+          name: Android_arm64-v8a
+          path: PiliNara_android_*_arm64-v8a.apk
+
+      - name: 上传 armeabi-v7a
+        uses: actions/upload-artifact@v7
+        with:
+          name: Android_armeabi-v7a
+          path: PiliNara_android_*_armeabi-v7a.apk
+
+      - name: 上传 x86_64
+        uses: actions/upload-artifact@v7
+        with:
+          name: Android_x86_64
+          path: PiliNara_android_*_x86_64.apk
+
+      - name: 发布 Release（仅在手动触发且填了 tag 时）
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.event.inputs.tag }}
+          name: ${{ github.event.inputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: PiliNara_android_*.apk
