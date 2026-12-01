@@ -217,6 +217,12 @@ class _SettingPageState extends State<SettingPage> {
               ),
             ),
         ListTile(
+          onTap: () => Get.toNamed('/agentBridgeSetting'),
+          leading: const Icon(Icons.hub_outlined),
+          title: Text('Agent 与 DSH-Go 桥接', style: titleStyle),
+          subtitle: Text('本地 MCP / HTTP 桥接与鉴权令牌管理', style: subTitleStyle),
+        ),
+        ListTile(
           onTap: () => LoginPageController.switchAccountDialog(context),
           leading: const Icon(Icons.switch_account_outlined),
           title: Text('切换账号', style: titleStyle),

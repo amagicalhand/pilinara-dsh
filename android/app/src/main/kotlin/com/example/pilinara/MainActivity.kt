@@ -17,6 +17,19 @@ class MainActivity : AudioServiceActivity() {
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "PiliNara")
         methodChannel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "startBridgeService" -> {
+                    val port = when (val args = call.arguments) {
+                        is Map<*, *> -> (args["port"] as? Number)?.toInt() ?: 19876
+                        is Number -> args.toInt()
+                        else -> 19876
+                    }
+                    AgentBridgeService.start(this, port)
+                    result.success(null)
+                }
+                "stopBridgeService" -> {
+                    AgentBridgeService.stop(this)
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }

@@ -1,5 +1,6 @@
 import 'package:PiliPlus/pages/about/view.dart';
 import 'package:PiliPlus/pages/setting/ai_setting/view.dart';
+import 'package:PiliPlus/pages/setting/agent_bridge_page.dart';
 import 'package:PiliPlus/pages/article/view.dart';
 import 'package:PiliPlus/pages/article_list/view.dart';
 import 'package:PiliPlus/pages/audio/view.dart';
@@ -86,6 +87,7 @@ class Routes {
     GetPage(name: '/webview', page: () => const WebviewPage()),
     // 设置
     GetPage(name: '/setting', page: () => const SettingPage()),
+    GetPage(name: '/agentBridgeSetting', page: () => const AgentBridgePage()),
     //
     GetPage(name: '/fav', page: () => const FavPage()),
     //
