@@ -39,7 +39,9 @@ class AgentBridgePage extends StatelessWidget {
                     tooltip: '复制 Token',
                     onPressed: () {
                       Clipboard.setData(ClipboardData(text: ctrl.token.value));
-                      Get.snackbar('已复制', 'Bearer Token 已复制到剪贴板');
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Bearer Token 已复制到剪贴板')),
+                      );
                     },
                   ),
                   IconButton(
@@ -59,7 +61,9 @@ class AgentBridgePage extends StatelessWidget {
                     'export PILINARA_BRIDGE_URL="http://127.0.0.1:${ctrl.port.value}"\n'
                     'export PILINARA_BRIDGE_TOKEN="${ctrl.token.value}"';
                 Clipboard.setData(ClipboardData(text: envLine));
-                Get.snackbar('已复制', '可在 DSH-Go 终端直接粘贴生效');
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('可在 DSH-Go 终端直接粘贴生效')),
+                );
               },
             ),
             const Divider(),

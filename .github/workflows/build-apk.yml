@@ -39,10 +39,15 @@ jobs:
 
       - name: 安装 Flutter（版本取自 pubspec.yaml）
         uses: subosito/flutter-action@v2
+        id: flutter-action
         with:
           channel: stable
           flutter-version-file: pubspec.yaml
           cache: true
+
+      - name: 应用 Flutter SDK / material_ui 补丁
+        shell: pwsh
+        run: lib/scripts/patch.ps1 android
 
       - name: 生成版本信息（pili_release.json）
         shell: pwsh
