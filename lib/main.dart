@@ -119,7 +119,6 @@ void main() async {
     ..lazyPut(DownloadService.new)
     ..put(DownloadFolderService())
     ..put(DownloadLibraryService());
-  Get.put(AgentBridgeController(), permanent: true);
   HttpOverrides.global = _CustomHttpOverrides();
 
   if (PlatformUtils.isMobile) {
@@ -144,6 +143,8 @@ void main() async {
 
   Request();
   Request.setCookie();
+  final bridge = Get.put(AgentBridgeController(), permanent: true);
+  WidgetsBinding.instance.addPostFrameCallback((_) => bridge.restoreWhenVisible());
   RequestUtils.syncHistoryStatus();
 
   SmartDialog.config.toast = SmartConfigToast(displayType: .onlyRefresh);

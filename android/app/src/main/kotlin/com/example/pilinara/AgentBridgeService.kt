@@ -44,7 +44,12 @@ class AgentBridgeService : Service() {
             .setOngoing(true)
             .build()
         startForeground(NOTIFY_ID, notification)
-        return START_STICKY
+        // Only the Flutter controller can recreate the actual HTTP listener.
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelf()
     }
 
     private fun createChannel() {

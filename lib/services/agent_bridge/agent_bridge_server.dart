@@ -1,14 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:PiliPlus/http/api.dart';
+import 'package:PiliPlus/http/dynamics.dart';
 import 'package:PiliPlus/http/init.dart';
+import 'package:PiliPlus/http/search.dart';
+import 'package:PiliPlus/services/agent_bridge/agent_bridge_contract.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/id_utils.dart';
+import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/wbi_sign.dart';
+import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 
-typedef BridgeLogCallback = void Function(String method, String path, int status);
+typedef BridgeLogCallback =
+    void Function(String method, String path, int status);
 
 /// PiliNara 本地 Agent 桥接服务：
 /// 同时提供 REST / OpenAPI 接口与 MCP (JSON-RPC 2.0) 端点，供 DSH-Go 及其他本地 Agent 调用。
@@ -28,6 +36,7 @@ class AgentBridgeServer {
   HttpServer? _server;
 
   bool get isRunning => _server != null;
+  int? get boundPort => _server?.port;
 
   Future<void> start() async {
     if (_server != null) return;
@@ -43,38 +52,40 @@ class AgentBridgeServer {
   Future<void> _handleRequest(HttpRequest req) async {
     final res = req.response;
     res.headers.contentType = ContentType.json;
-    res.headers.set('Access-Control-Allow-Origin', 'http://127.0.0.1');
-    res.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-
-    if (req.method == 'OPTIONS') {
-      res.statusCode = HttpStatus.noContent;
-      await res.close();
-      return;
-    }
-
+    res.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
     final path = req.uri.path;
     try {
-      if (path == '/health') {
+      // Native clients have no browser origin. Do not opt into cross-origin access.
+      if (req.headers['origin'] != null ||
+          req.headers['sec-fetch-site'] != null ||
+          req.headers[HttpHeaders.hostHeader]?.singleOrNull !=
+              '127.0.0.1:${_server?.port}') {
+        await _sendJson(res, HttpStatus.forbidden, {
+          'ok': false,
+          'error': 'Local clients only',
+        });
+        onLog?.call(req.method, path, HttpStatus.forbidden);
+        return;
+      }
+      if (req.method == 'GET' && path == '/health') {
         await _sendJson(res, HttpStatus.ok, {
           'ok': true,
           'service': 'pilinara-agent-bridge',
-          'port': port,
-          'logged_in': Accounts.main.isLogin,
-          'mid': Accounts.main.mid,
-          'allow_write_actions': allowWriteActions,
+          'port': _server!.port,
         });
         onLog?.call(req.method, path, HttpStatus.ok);
         return;
       }
 
-      if (path == '/openapi.json') {
-        await _sendJson(res, HttpStatus.ok, _buildOpenApiSpec());
+      if (req.method == 'GET' && path == '/openapi.json') {
+        await _sendJson(res, HttpStatus.ok, bridgeOpenApi(_server!.port));
         onLog?.call(req.method, path, HttpStatus.ok);
         return;
       }
 
-      final authHeader = req.headers.value(HttpHeaders.authorizationHeader) ?? '';
-      if (authHeader != 'Bearer $token') {
+      final authHeader =
+          req.headers[HttpHeaders.authorizationHeader]?.singleOrNull;
+      if (token.isEmpty || authHeader != 'Bearer $token') {
         await _sendJson(res, HttpStatus.unauthorized, {
           'ok': false,
           'error': 'Unauthorized: invalid or missing Bearer token',
@@ -83,6 +94,15 @@ class AgentBridgeServer {
         return;
       }
 
+      if (req.method == 'POST' &&
+          req.headers.contentType?.mimeType != 'application/json') {
+        await _sendJson(res, HttpStatus.unsupportedMediaType, {
+          'ok': false,
+          'error': 'Expected application/json',
+        });
+        onLog?.call(req.method, path, HttpStatus.unsupportedMediaType);
+        return;
+      }
       if (path == '/mcp' && req.method == 'POST') {
         final body = await _readJsonBody(req);
         final rpcResult = await _handleMcpRpc(body);
@@ -91,13 +111,21 @@ class AgentBridgeServer {
         return;
       }
 
-      final result = await _dispatchRest(req.method, path, req.uri.queryParameters, req);
+      final result = await _dispatchRest(
+        req.method,
+        path,
+        req.uri.queryParameters,
+        req,
+      );
       await _sendJson(res, result.statusCode, result.body);
       onLog?.call(req.method, path, result.statusCode);
-    } catch (e) {
+    } on _InvalidInput catch (e) {
+      await _sendJson(res, e.status, {'ok': false, 'error': e.message});
+      onLog?.call(req.method, path, e.status);
+    } catch (_) {
       await _sendJson(res, HttpStatus.internalServerError, {
         'ok': false,
-        'error': e.toString(),
+        'error': 'Bridge request failed',
       });
       onLog?.call(req.method, path, HttpStatus.internalServerError);
     }
@@ -114,11 +142,13 @@ class AgentBridgeServer {
         return _RestResult.ok({
           'logged_in': Accounts.main.isLogin,
           'mid': Accounts.main.mid,
+          'allow_write_actions': allowWriteActions,
         });
 
       case 'GET /api/v1/dynamic/reaction':
         final id = q['id'] ?? '';
-        if (id.isEmpty) return _RestResult.badRequest('Missing required query param: id');
+        if (id.isEmpty)
+          return _RestResult.badRequest('Missing required query param: id');
         final res = await Request().get(
           Api.dynReaction,
           queryParameters: {
@@ -131,7 +161,8 @@ class AgentBridgeServer {
 
       case 'GET /api/v1/dynamic/detail':
         final id = q['id'] ?? '';
-        if (id.isEmpty) return _RestResult.badRequest('Missing required query param: id');
+        if (id.isEmpty)
+          return _RestResult.badRequest('Missing required query param: id');
         final res = await Request().get(
           Api.dynamicDetail,
           queryParameters: {
@@ -162,7 +193,10 @@ class AgentBridgeServer {
 
       case 'GET /api/v1/msg/like_detail':
         final cardId = q['card_id'] ?? '';
-        if (cardId.isEmpty) return _RestResult.badRequest('Missing required query param: card_id');
+        if (cardId.isEmpty)
+          return _RestResult.badRequest(
+            'Missing required query param: card_id',
+          );
         final res = await Request().get(
           Api.msgLikeDetail,
           queryParameters: {
@@ -179,45 +213,63 @@ class AgentBridgeServer {
 
       case 'GET /api/v1/search':
         final keyword = q['keyword'] ?? '';
-        if (keyword.isEmpty) return _RestResult.badRequest('Missing required query param: keyword');
+        if (keyword.isEmpty)
+          return _RestResult.badRequest(
+            'Missing required query param: keyword',
+          );
         final signed = await WbiSign.makSign({
           'keyword': keyword,
           'search_type': q['type'] ?? 'video',
           'page': int.tryParse(q['page'] ?? '1') ?? 1,
         });
-        final res = await Request().get(Api.searchByType, queryParameters: signed);
+        final res = await Request().get(
+          Api.searchByType,
+          queryParameters: signed,
+        );
         return _wrapBiliResponse(res.data);
 
       case 'GET /api/v1/video/info':
         final bvid = q['bvid'] ?? '';
-        if (bvid.isEmpty) return _RestResult.badRequest('Missing required query param: bvid');
-        final res = await Request().get(Api.videoIntro, queryParameters: {'bvid': bvid});
+        if (bvid.isEmpty)
+          return _RestResult.badRequest('Missing required query param: bvid');
+        final res = await Request().get(
+          Api.videoIntro,
+          queryParameters: await WbiSign.makSign({'bvid': bvid}),
+        );
         return _wrapBiliResponse(res.data);
 
       case 'GET /api/v1/reply/list':
         final oid = q['oid'] ?? '';
-        if (oid.isEmpty) return _RestResult.badRequest('Missing required query param: oid');
+        if (oid.isEmpty)
+          return _RestResult.badRequest('Missing required query param: oid');
         final res = await Request().get(
           '${Api.replyList}/main',
           queryParameters: {
             'oid': oid,
             'type': int.tryParse(q['type'] ?? '1') ?? 1,
             'mode': int.tryParse(q['mode'] ?? '3') ?? 3,
-            'pagination_str': '{"offset":"${(q['offset'] ?? '').replaceAll('"', '\\"')}"}',
+            'pagination_str': jsonEncode({'offset': q['offset'] ?? ''}),
           },
         );
         return _wrapBiliResponse(res.data);
 
       case 'POST /api/v1/dynamic/thumb':
-        final body = req != null ? await _readJsonBody(req) : <String, dynamic>{};
+        final body = req != null
+            ? await _readJsonBody(req)
+            : <String, dynamic>{};
         return _handleDynamicThumb(body);
 
       case 'POST /api/v1/app/navigate':
-        final body = req != null ? await _readJsonBody(req) : <String, dynamic>{};
+        final body = req != null
+            ? await _readJsonBody(req)
+            : <String, dynamic>{};
         return _handleNavigate(body);
 
       default:
-        return const _RestResult(HttpStatus.notFound, {'ok': false, 'error': 'Route not found'});
+        return const _RestResult(HttpStatus.notFound, {
+          'ok': false,
+          'error': 'Route not found',
+        });
     }
   }
 
@@ -234,9 +286,14 @@ class AgentBridgeServer {
         'error': 'Write action requires confirm=true',
       });
     }
-    final dynId = (body['dyn_id_str'] ?? '').toString();
+    final dynId = body['dyn_id_str'];
     final up = body['up'] ?? 1;
-    if (dynId.isEmpty) return _RestResult.badRequest('Missing dyn_id_str');
+    if (dynId is! String ||
+        !RegExp(r'^[1-9][0-9]*$').hasMatch(dynId) ||
+        up is! int ||
+        (up != 1 && up != 2)) {
+      return _RestResult.badRequest('Expected dyn_id_str and up=1 or 2');
+    }
     final res = await Request().post(
       Api.thumbDynamic,
       queryParameters: {'csrf': Accounts.main.csrf},
@@ -245,28 +302,62 @@ class AgentBridgeServer {
     return _wrapBiliResponse(res.data);
   }
 
+  bool get _canNavigate =>
+      isRunning &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      Get.key.currentState?.mounted == true;
+
   Future<_RestResult> _handleNavigate(Map<String, dynamic> body) async {
-    final target = (body['target'] ?? '').toString();
-    final id = (body['id'] ?? '').toString();
-    if (target == 'dynamic' && id.isNotEmpty) {
-      Get.toNamed('/dynamicDetail', arguments: {'id': id});
-      return _RestResult.ok({'navigated': true, 'route': '/dynamicDetail', 'id': id});
+    const unavailable = _RestResult(HttpStatus.conflict, {
+      'ok': false,
+      'error': 'Open PiliNara in the foreground first',
+    });
+    const missing = _RestResult(HttpStatus.badGateway, {
+      'ok': false,
+      'error': 'Unable to resolve navigation data',
+    });
+    final target = body['target'];
+    final id = body['id'];
+    if (id is! String || id.isEmpty || id.length > 32)
+      return _RestResult.badRequest('Invalid id');
+    if (!_canNavigate) return unavailable;
+    final numeric = RegExp(r'^[1-9][0-9]*$').hasMatch(id);
+    if (target == 'dynamic' && numeric) {
+      final item = (await DynamicsHttp.dynamicDetail(id: id)).dataOrNull;
+      if (item == null) return missing;
+      if (!_canNavigate) return unavailable;
+      await PageUtils.pushDynDetail(item, isPush: true);
+    } else if (target == 'video' && IdUtils.bvRegexExact.hasMatch(id)) {
+      final page = await SearchHttp.ab2cWithDimension(bvid: id);
+      final cid = page?.cid;
+      if (cid == null) return missing;
+      if (!_canNavigate) return unavailable;
+      // A route future completes when the user leaves the page.
+      unawaited(
+        PageUtils.toVideoPage(bvid: id, cid: cid, dimension: page?.dimension),
+      );
+    } else if (target == 'member' && numeric && int.tryParse(id) != null) {
+      unawaited(PageUtils.toDupNamed<void>('/member', parameters: {'mid': id}));
+    } else {
+      return _RestResult.badRequest('Unsupported target or invalid id');
     }
-    if (target == 'video' && id.isNotEmpty) {
-      Get.toNamed('/videoV', arguments: {'bvid': id});
-      return _RestResult.ok({'navigated': true, 'route': '/videoV', 'bvid': id});
-    }
-    if (target == 'member' && id.isNotEmpty) {
-      Get.toNamed('/memberDynamics', arguments: {'mid': int.tryParse(id) ?? 0});
-      return _RestResult.ok({'navigated': true, 'route': '/memberDynamics', 'mid': id});
-    }
-    return _RestResult.badRequest('Unsupported navigate target or missing id');
+    return _RestResult.ok({'accepted': true, 'target': target, 'id': id});
   }
 
   Future<Map<String, dynamic>> _handleMcpRpc(Map<String, dynamic> rpc) async {
     final id = rpc['id'];
     final method = rpc['method']?.toString() ?? '';
-    final params = (rpc['params'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final rawParams = rpc['params'];
+    if (rpc['jsonrpc'] != '2.0' ||
+        method.isEmpty ||
+        (rawParams != null && rawParams is! Map<String, dynamic>)) {
+      return {
+        'jsonrpc': '2.0',
+        'id': id,
+        'error': {'code': -32600, 'message': 'Invalid Request'},
+      };
+    }
+    final Map<String, dynamic> params = rawParams ?? <String, dynamic>{};
 
     if (method == 'initialize') {
       return {
@@ -284,13 +375,21 @@ class AgentBridgeServer {
       return {
         'jsonrpc': '2.0',
         'id': id,
-        'result': {'tools': _mcpToolSchemas()},
+        'result': {'tools': bridgeMcpTools()},
       };
     }
 
     if (method == 'tools/call') {
       final toolName = params['name']?.toString() ?? '';
-      final args = (params['arguments'] as Map?)?.cast<String, dynamic>() ?? const {};
+      final rawArgs = params['arguments'];
+      if (rawArgs != null && rawArgs is! Map<String, dynamic>) {
+        return {
+          'jsonrpc': '2.0',
+          'id': id,
+          'error': {'code': -32602, 'message': 'Invalid params'},
+        };
+      }
+      final Map<String, dynamic> args = rawArgs ?? <String, dynamic>{};
       final res = await _callMcpTool(toolName, args);
       return {
         'jsonrpc': '2.0',
@@ -299,7 +398,7 @@ class AgentBridgeServer {
           'content': [
             {'type': 'text', 'text': jsonEncode(res.body)},
           ],
-          'isError': res.statusCode >= 400,
+          'isError': res.statusCode >= 400 || res.body['ok'] == false,
         },
       };
     }
@@ -311,7 +410,10 @@ class AgentBridgeServer {
     };
   }
 
-  Future<_RestResult> _callMcpTool(String name, Map<String, dynamic> args) async {
+  Future<_RestResult> _callMcpTool(
+    String name,
+    Map<String, dynamic> args,
+  ) async {
     final strArgs = args.map((k, v) => MapEntry(k, v?.toString() ?? ''));
     switch (name) {
       case 'bili_dynamic_reaction':
@@ -339,84 +441,6 @@ class AgentBridgeServer {
     }
   }
 
-  List<Map<String, dynamic>> _mcpToolSchemas() => [
-        {
-          'name': 'bili_dynamic_reaction',
-          'description': '查询指定动态的点赞与转发用户列表（查看谁给动态点赞了）',
-          'inputSchema': {
-            'type': 'object',
-            'properties': {
-              'id': {'type': 'string', 'description': '动态 ID'},
-              'offset': {'type': 'string', 'description': '翻页游标'},
-            },
-            'required': ['id'],
-          },
-        },
-        {
-          'name': 'bili_msg_likes',
-          'description': '获取当前登录账号收到的赞通知列表',
-          'inputSchema': {
-            'type': 'object',
-            'properties': {
-              'id': {'type': 'string'},
-              'like_time': {'type': 'string'},
-            },
-          },
-        },
-        {
-          'name': 'bili_msg_like_detail',
-          'description': '获取某条收到赞通知的具体点赞用户列表',
-          'inputSchema': {
-            'type': 'object',
-            'properties': {
-              'card_id': {'type': 'string'},
-              'pn': {'type': 'integer'},
-            },
-            'required': ['card_id'],
-          },
-        },
-        {
-          'name': 'bili_search',
-          'description': '搜索 B 站视频、UP 主或专栏',
-          'inputSchema': {
-            'type': 'object',
-            'properties': {
-              'keyword': {'type': 'string'},
-              'type': {'type': 'string'},
-              'page': {'type': 'integer'},
-            },
-            'required': ['keyword'],
-          },
-        },
-        {
-          'name': 'bili_open_in_app',
-          'description': '在手机前台唤起 PiliNara App 并跳转到指定动态、视频或 UP 主主页',
-          'inputSchema': {
-            'type': 'object',
-            'properties': {
-              'target': {'type': 'string', 'enum': ['dynamic', 'video', 'member']},
-              'id': {'type': 'string'},
-            },
-            'required': ['target', 'id'],
-          },
-        },
-      ];
-
-  Map<String, dynamic> _buildOpenApiSpec() => {
-        'openapi': '3.0.3',
-        'info': {'title': 'PiliNara Agent Bridge API', 'version': '1.0.0'},
-        'servers': [{'url': 'http://127.0.0.1:$port'}],
-        'paths': {
-          '/api/v1/dynamic/reaction': {'get': {'summary': '查看谁点赞/转发了动态'}},
-          '/api/v1/msg/like': {'get': {'summary': '查看收到的赞通知列表'}},
-          '/api/v1/msg/like_detail': {'get': {'summary': '查看单条赞通知的详细点赞用户'}},
-          '/api/v1/search': {'get': {'summary': '搜索 B 站内容'}},
-          '/api/v1/video/info': {'get': {'summary': '获取视频详情'}},
-          '/api/v1/reply/list': {'get': {'summary': '获取评论列表'}},
-          '/mcp': {'post': {'summary': 'MCP JSON-RPC 2.0 端点'}},
-        },
-      };
-
   _RestResult _wrapBiliResponse(dynamic raw) {
     if (raw is Map<String, dynamic>) {
       final code = raw['code'] ?? -1;
@@ -431,13 +455,30 @@ class AgentBridgeServer {
   }
 
   Future<Map<String, dynamic>> _readJsonBody(HttpRequest req) async {
-    final text = await utf8.decoder.bind(req).join();
-    if (text.trim().isEmpty) return <String, dynamic>{};
-    final decoded = jsonDecode(text);
-    return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+    const limit = 64 * 1024;
+    const large = _InvalidInput(413, 'JSON exceeds 64 KiB');
+    if (req.contentLength > limit) throw large;
+    final bytes = BytesBuilder(copy: false);
+    try {
+      await for (final chunk in req.timeout(const Duration(seconds: 10))) {
+        if (bytes.length + chunk.length > limit) throw large;
+        bytes.add(chunk);
+      }
+      final value = jsonDecode(utf8.decode(bytes.takeBytes()));
+      if (value is Map<String, dynamic>) return value;
+    } on TimeoutException {
+      throw const _InvalidInput(408, 'Request timed out');
+    } on FormatException {
+      throw const _InvalidInput(400, 'Invalid JSON');
+    }
+    throw const _InvalidInput(400, 'Expected a JSON object');
   }
 
-  Future<void> _sendJson(HttpResponse res, int status, Map<String, dynamic> body) async {
+  Future<void> _sendJson(
+    HttpResponse res,
+    int status,
+    Map<String, dynamic> body,
+  ) async {
     res.statusCode = status;
     res.write(jsonEncode(body));
     await res.close();
@@ -454,4 +495,10 @@ class _RestResult {
 
   factory _RestResult.badRequest(String msg) =>
       _RestResult(HttpStatus.badRequest, {'ok': false, 'error': msg});
+}
+
+class _InvalidInput implements Exception {
+  const _InvalidInput(this.status, this.message);
+  final int status;
+  final String message;
 }

@@ -10,6 +10,7 @@ import 'package:PiliPlus/common/widgets/dialog/export_import.dart';
 import 'package:PiliPlus/common/widgets/dialog/simple_dialog_option.dart';
 import 'package:PiliPlus/common/widgets/flutter/list_tile.dart';
 import 'package:PiliPlus/common/widgets/scaffold/simple_scaffold.dart';
+import 'package:PiliPlus/services/agent_bridge/agent_bridge_controller.dart';
 import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
@@ -281,7 +282,7 @@ Commit Hash: ${BuildConfig.commitHash}''',
                       onPressed: () async {
                         Get.back();
                         await Future.wait([
-                          GStorage.setting.clear(),
+                          GStorage.clearPortableSettings(),
                           GStorage.video.clear(),
                         ]);
                         SmartDialog.showToast('重置成功');
@@ -291,8 +292,12 @@ Commit Hash: ${BuildConfig.commitHash}''',
                     DialogOption(
                       onPressed: () async {
                         Get.back();
-                        await GStorage.clear();
-                        SmartDialog.showToast('重置成功');
+                        try {
+                          await Get.find<AgentBridgeController>().resetAllData();
+                          SmartDialog.showToast('重置成功');
+                        } catch (_) {
+                          SmartDialog.showToast('重置未完成，请检查存储并重试');
+                        }
                       },
                       child: const Text('重置所有数据（含登录信息）', style: style),
                     ),

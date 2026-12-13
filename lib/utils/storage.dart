@@ -33,8 +33,20 @@ abstract final class GStorage {
     'remarkMids',
   ];
 
-  /// 不参与导出的设置项：本机临时缓存，换设备/重装后导入无意义
+  // Pairing and permissions belong to this installation, even on backup restore.
+  static const _bridgeKeys = {
+    SettingBoxKey.agentBridgeToken,
+    SettingBoxKey.agentBridgeRunning,
+    SettingBoxKey.agentBridgeAllowWrite,
+  };
+
+  static Future<void> clearPortableSettings() async {
+    final keys = setting.keys.where((key) => !_bridgeKeys.contains(key)).toList();
+    await setting.deleteAll(keys);
+  }
+
   static const nonExportableSettingKeys = {
+    ..._bridgeKeys,
     SettingBoxKey.aiModelListCache,
     SettingBoxKey.aiModelListCacheTime,
   };
@@ -109,7 +121,8 @@ abstract final class GStorage {
 
     return Utils.jsonEncoder.convert({
       setting.name: settingData,
-      video.name: video.toMap(),
+      video.name: Map<dynamic, dynamic>.from(video.toMap())
+        ..removeWhere((key, _) => _bridgeKeys.contains(key)),
       localCache.name: localCacheData,
     });
   }
@@ -120,9 +133,14 @@ abstract final class GStorage {
   static Future<List<void>> importAllJsonSettings(
     Map<String, dynamic> map,
   ) {
+    // Reject an invalid snapshot before deleting any existing setting.
+    final incoming = Map<String, dynamic>.from(map[setting.name] as Map)
+      ..removeWhere((key, _) => _bridgeKeys.contains(key));
+    final incomingVideo = Map<String, dynamic>.from(map[video.name] as Map)
+      ..removeWhere((key, _) => _bridgeKeys.contains(key));
     final futures = <Future<void>>[
-      setting.clear().then((_) => setting.putAll(map[setting.name])),
-      video.clear().then((_) => video.putAll(map[video.name])),
+      clearPortableSettings().then((_) => setting.putAll(incoming)),
+      video.clear().then((_) => video.putAll(incomingVideo)),
     ];
 
     // 导入 localCache 数据（如果存在）
