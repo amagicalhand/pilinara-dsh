@@ -76,6 +76,26 @@ const _routes = [
   _Endpoint('/openapi.json', 'openapi', '接口描述', public: true, tool: false),
   _Endpoint('/api/v1/auth/status', 'authStatus', '账号与写权限状态', tool: false),
   _Endpoint(
+    '/api/v1/member/followings',
+    'bili_member_followings',
+    '读取指定 UID 的公开关注列表（分页）',
+    fields: {
+      'mid': _id,
+      'pn': _page,
+      'ps': {'type': 'integer', 'default': 50, 'minimum': 1, 'maximum': 50},
+      'order': {'type': 'string', 'enum': ['desc', 'asc'], 'default': 'desc'},
+      'order_type': {'type': 'string', 'enum': ['', 'attention'], 'default': ''},
+    },
+    requiredKeys: ['mid'],
+  ),
+  _Endpoint(
+    '/api/v1/member/dynamics',
+    'bili_member_dynamics',
+    '读取指定 UID 的公开动态（offset 翻页）',
+    fields: {'mid': _id, 'offset': _text},
+    requiredKeys: ['mid'],
+  ),
+  _Endpoint(
     '/api/v1/dynamic/reaction',
     'bili_dynamic_reaction',
     '查看动态点赞和转发',

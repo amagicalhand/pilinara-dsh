@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:PiliPlus/common/constants.dart';
 import 'package:PiliPlus/http/api.dart';
+import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/dynamics.dart';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/search.dart';
@@ -11,7 +13,9 @@ import 'package:PiliPlus/services/agent_bridge/agent_bridge_contract.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/utils.dart';
 import 'package:PiliPlus/utils/wbi_sign.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 
@@ -144,6 +148,12 @@ class AgentBridgeServer {
           'mid': Accounts.main.mid,
           'allow_write_actions': allowWriteActions,
         });
+
+      case 'GET /api/v1/member/followings':
+        return _memberFollowings(q);
+
+      case 'GET /api/v1/member/dynamics':
+        return _memberDynamics(q);
 
       case 'GET /api/v1/dynamic/reaction':
         final id = q['id'] ?? '';
@@ -344,6 +354,64 @@ class AgentBridgeServer {
     return _RestResult.ok({'accepted': true, 'target': target, 'id': id});
   }
 
+  int _boundedInt(String? raw, int fallback, int min, int max) {
+    final value = int.tryParse(raw ?? '') ?? fallback;
+    if (value < min) return min;
+    if (value > max) return max;
+    return value;
+  }
+
+  Future<_RestResult> _memberFollowings(Map<String, String> q) async {
+    final mid = int.tryParse(q['mid'] ?? '');
+    if (mid == null || mid <= 0) {
+      return _RestResult.badRequest('Missing or invalid mid');
+    }
+    final res = await Request().get(
+      Api.followings,
+      queryParameters: {
+        'vmid': mid,
+        'pn': _boundedInt(q['pn'], 1, 1, 100),
+        'ps': _boundedInt(q['ps'], 50, 1, 50),
+        'order': q['order'] == 'asc' ? 'asc' : 'desc',
+        'order_type': q['order_type'] == 'attention' ? 'attention' : '',
+      },
+    );
+    return _wrapBiliResponse(res.data);
+  }
+
+  Future<_RestResult> _memberDynamics(Map<String, String> q) async {
+    final mid = int.tryParse(q['mid'] ?? '');
+    if (mid == null || mid <= 0) {
+      return _RestResult.badRequest('Missing or invalid mid');
+    }
+    final params = await WbiSign.makSign({
+      'offset': q['offset'] ?? '',
+      'host_mid': mid,
+      'timezone_offset': '-480',
+      'features': Constants.dynFeatures,
+      'platform': 'web',
+      'web_location': '333.1387',
+      'dm_img_list': '[]',
+      'dm_img_str': Utils.base64EncodeRandomString(16, 64),
+      'dm_cover_img_str': Utils.base64EncodeRandomString(32, 128),
+      'dm_img_inter': '{"ds":[],"wh":[0,0,0],"of":[0,0,0]}',
+      'x-bili-device-req-json':
+          '{"platform":"web","device":"pc","spmid":"333.1387"}',
+    });
+    final res = await Request().get(
+      Api.memberDynamic,
+      queryParameters: params,
+      options: Options(
+        headers: {
+          'user-agent': BrowserUa.pc,
+          'origin': 'https://space.bilibili.com',
+          'referer': 'https://space.bilibili.com/$mid/dynamic',
+        },
+      ),
+    );
+    return _wrapBiliResponse(res.data);
+  }
+
   Future<Map<String, dynamic>> _handleMcpRpc(Map<String, dynamic> rpc) async {
     final id = rpc['id'];
     final method = rpc['method']?.toString() ?? '';
@@ -416,6 +484,10 @@ class AgentBridgeServer {
   ) async {
     final strArgs = args.map((k, v) => MapEntry(k, v?.toString() ?? ''));
     switch (name) {
+      case 'bili_member_followings':
+        return _dispatchRest('GET', '/api/v1/member/followings', strArgs, null);
+      case 'bili_member_dynamics':
+        return _dispatchRest('GET', '/api/v1/member/dynamics', strArgs, null);
       case 'bili_dynamic_reaction':
         return _dispatchRest('GET', '/api/v1/dynamic/reaction', strArgs, null);
       case 'bili_dynamic_detail':
